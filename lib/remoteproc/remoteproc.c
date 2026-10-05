@@ -922,7 +922,7 @@ unsigned int remoteproc_allocate_id(struct remoteproc *rproc,
 		notifyid = metal_bitmap_next_clear_bit(&rproc->bitmap,
 						       start, end);
 		if (notifyid != end)
-			metal_bitmap_set_bit(&rproc->bitmap, notifyid);
+			metal_bitmap_set(&rproc->bitmap, notifyid, METAL_BITS_PER_ULONG);
 		else
 			notifyid = RSC_NOTIFY_ID_ANY;
 	}
