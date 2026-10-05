@@ -108,9 +108,9 @@ static int handle_vdev_rsc(struct remoteproc *rproc, void *rsc)
 err:
 	for (i--; i >= 0; i--) {
 		vring_rsc = &vdev_rsc->vring[i];
-		metal_bitmap_clear_bit(&rproc->bitmap, vring_rsc->notifyid);
+		metal_bitmap_clear(&rproc->bitmap, vring_rsc->notifyid, 8U * sizeof(rproc->bitmap));
 	}
-	metal_bitmap_clear_bit(&rproc->bitmap, vdev_rsc->notifyid);
+	metal_bitmap_clear(&rproc->bitmap, vdev_rsc->notifyid, 8U * sizeof(rproc->bitmap));
 
 	return -RPROC_ERR_RSC_TAB_NP;
 }

@@ -25,16 +25,14 @@
  *
  * @return A unique address
  */
-static uint32_t rpmsg_get_address(unsigned long *bitmap, unsigned int start, int size)
+static uint32_t rpmsg_get_address(unsigned long *bitmap, unsigned int start, unsigned int size)
 {
 	unsigned int addr = RPMSG_ADDR_ANY;
 	unsigned int nextbit;
 
 	nextbit = metal_bitmap_next_clear_bit(bitmap, start, size);
-	if (nextbit < (uint32_t)size) {
+	if (nextbit < size && metal_bitmap_set(bitmap, nextbit, size) == 0)
 		addr = RPMSG_RESERVED_ADDRESSES + nextbit;
-		metal_bitmap_set_bit(bitmap, nextbit);
-	}
 
 	return addr;
 }
@@ -48,12 +46,14 @@ static uint32_t rpmsg_get_address(unsigned long *bitmap, unsigned int start, int
  * @param size		Size of bitmap
  * @param addr		Address to free
  */
-static void rpmsg_release_address(unsigned long *bitmap, int size,
-				  int addr)
+static void rpmsg_release_address(unsigned long *bitmap, unsigned int size, unsigned int addr)
 {
+	if (addr < RPMSG_RESERVED_ADDRESSES)
+		return;
+
 	addr -= RPMSG_RESERVED_ADDRESSES;
-	if (addr >= 0 && addr < size)
-		metal_bitmap_clear_bit(bitmap, addr);
+	if (addr < size)
+		(void)metal_bitmap_clear(bitmap, addr, size);
 }
 
 /**
@@ -67,13 +67,20 @@ static void rpmsg_release_address(unsigned long *bitmap, int size,
  *
  * @return TRUE/FALSE
  */
-static int rpmsg_is_address_set(unsigned long *bitmap, int size, int addr)
+static int rpmsg_is_address_set(unsigned long *bitmap, unsigned int size, unsigned int addr)
 {
-	addr -= RPMSG_RESERVED_ADDRESSES;
-	if (addr >= 0 && addr < size)
-		return metal_bitmap_is_bit_set(bitmap, addr);
-	else
+	int ret;
+
+	if (addr < RPMSG_RESERVED_ADDRESSES)
 		return RPMSG_ERR_PARAM;
+
+	addr -= RPMSG_RESERVED_ADDRESSES;
+	if (addr >= size)
+		return RPMSG_ERR_PARAM;
+
+	ret = metal_bitmap_is_set(bitmap, addr, size);
+
+	return ret == 0 ? RPMSG_SUCCESS : RPMSG_ERR_PARAM;
 }
 
 /**
@@ -87,15 +94,20 @@ static int rpmsg_is_address_set(unsigned long *bitmap, int size, int addr)
  *
  * @return 0 on success, otherwise error code
  */
-static int rpmsg_set_address(unsigned long *bitmap, int size, int addr)
+static int rpmsg_set_address(unsigned long *bitmap, unsigned int size, unsigned int addr)
 {
-	addr -= RPMSG_RESERVED_ADDRESSES;
-	if (addr >= 0 && addr < size) {
-		metal_bitmap_set_bit(bitmap, addr);
-		return RPMSG_SUCCESS;
-	} else {
+	int ret;
+
+	if (addr < RPMSG_RESERVED_ADDRESSES)
 		return RPMSG_ERR_PARAM;
-	}
+
+	addr -= RPMSG_RESERVED_ADDRESSES;
+	if (addr >= size)
+		return RPMSG_ERR_PARAM;
+
+	ret = metal_bitmap_set(bitmap, addr, size);
+
+	return ret == 0 ? RPMSG_SUCCESS : RPMSG_ERR_PARAM;
 }
 
 void rpmsg_ept_incref(struct rpmsg_endpoint *ept)
