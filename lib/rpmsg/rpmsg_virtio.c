@@ -441,6 +441,9 @@ static void *rpmsg_virtio_get_tx_payload_buffer(struct rpmsg_device *rdev,
 	if (!rp_hdr)
 		return NULL;
 
+	/* Check the buffer length before accessing the header. */
+	VIRTIO_ASSERT(*len >= sizeof(struct rpmsg_hdr), "TX buffer smaller than rpmsg header");
+
 	/* Store the index into the reserved field to be used when sending */
 	rp_hdr->reserved = idx;
 
