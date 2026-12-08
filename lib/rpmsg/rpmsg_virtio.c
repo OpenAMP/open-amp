@@ -96,14 +96,31 @@ void rpmsg_virtio_init_shm_pool(struct rpmsg_virtio_shm_pool *shpool,
 	shpool->avail = size;
 }
 
+/*
+ * A DEVICE-side RX descriptor address and length are written by the peer.
+ * Accept the span only if it lies in the shared-buffer I/O region.
+ * metal_io_virt_to_offset() rejects addresses outside the region.
+ */
+static bool rpmsg_virtio_rx_span_valid(struct rpmsg_virtio_device *rvdev,
+				       void *buffer, uint32_t len)
+{
+	struct metal_io_region *io = rvdev->shbuf_io;
+	size_t offset = buffer ? metal_io_virt_to_offset(io, buffer) : METAL_BAD_OFFSET;
+
+	return offset != METAL_BAD_OFFSET && len <= metal_io_region_size(io) - offset;
+}
+
 /**
  * @internal
  *
  * @brief Places the used buffer back on the virtqueue.
  *
+ * A DRIVER always reposts an RX buffer at r2h_buf_size, the capacity it
+ * was posted with, so a used length reported by the peer cannot shrink it.
+ *
  * @param rvdev		Pointer to remote core
  * @param buffer	Buffer pointer
- * @param len		Buffer length
+ * @param len		Buffer length (DEVICE role only)
  * @param idx		Buffer index
  */
 static void rpmsg_virtio_return_buffer(struct rpmsg_virtio_device *rvdev,
@@ -111,6 +128,9 @@ static void rpmsg_virtio_return_buffer(struct rpmsg_virtio_device *rvdev,
 				       uint16_t idx)
 {
 	int ret;
+
+	if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev))
+		len = rvdev->config.r2h_buf_size;
 
 	BUFFER_INVALIDATE(buffer, len);
 
@@ -236,18 +256,13 @@ static void *rpmsg_virtio_get_rx_buffer(struct rpmsg_virtio_device *rvdev,
 	}
 
 	if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev)) {
-		struct metal_io_region *io = rvdev->shbuf_io;
-		size_t offset;
-
 		while (1) {
 			*idx = UINT16_MAX;
 			data = virtqueue_get_first_avail_buffer(rvdev->rvq, idx, len);
 			if (*idx == UINT16_MAX)
 				return NULL;
-			offset = data ? metal_io_virt_to_offset(io, data) : METAL_BAD_OFFSET;
-			if (offset != METAL_BAD_OFFSET &&
-			    *len <= metal_io_region_size(io) - offset &&
-			    *len >= sizeof(struct rpmsg_hdr))
+			if (*len >= sizeof(struct rpmsg_hdr) &&
+			    rpmsg_virtio_rx_span_valid(rvdev, data, *len))
 				break;
 
 			/* Return malformed descriptors without accessing their buffers. */
@@ -355,12 +370,25 @@ static void rpmsg_virtio_release_rx_buffer_nolock(struct rpmsg_virtio_device *rv
 						  struct rpmsg_hdr *rp_hdr)
 {
 	uint16_t idx;
-	uint32_t len;
+	uint32_t len = 0;
 
 	/* The reserved field contains buffer index */
 	idx = RPMSG_BUF_INDEX(rp_hdr);
-	/* Return buffer on virtqueue. */
-	len = virtqueue_get_buffer_length(rvdev->rvq, idx);
+	/*
+	 * A DRIVER reposts at r2h_buf_size, and its saved idx is a used-ring
+	 * slot that cannot select a descriptor length. A DEVICE descriptor is
+	 * written by the peer, so check it again before cache maintenance.
+	 */
+	if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev)) {
+		if (idx >= rvdev->rvq->vq_nentries)
+			return;
+		len = virtqueue_get_buffer_length(rvdev->rvq, idx);
+		if (!rpmsg_virtio_rx_span_valid(rvdev, rp_hdr, len)) {
+			/* Complete it without touching an invalid span. */
+			virtqueue_add_consumed_buffer(rvdev->rvq, idx, 0);
+			return;
+		}
+	}
 	rpmsg_virtio_return_buffer(rvdev, rp_hdr, len, idx);
 }
 
@@ -613,6 +641,8 @@ static void rpmsg_virtio_rx_callback(struct virtqueue *vq)
 		 * pointer would be dispatched to and dereferenced again.
 		 */
 		struct rpmsg_endpoint *ept = NULL;
+		uint16_t payload_len;
+		uint32_t src;
 
 		/* Process the received data from remote node */
 		metal_mutex_acquire(&rdev->lock);
@@ -637,11 +667,18 @@ static void rpmsg_virtio_rx_callback(struct virtqueue *vq)
 		rp_hdr->reserved = idx;
 
 		/*
+		 * The header is in shared memory and the peer can rewrite it.
+		 * Read the payload length and source once so the values checked
+		 * here are the values passed to the endpoint.
+		 */
+		payload_len = ((volatile struct rpmsg_hdr *)rp_hdr)->len;
+		src = ((volatile struct rpmsg_hdr *)rp_hdr)->src;
+
+		/*
 		 * Deliver the message only if the announced payload fits in
 		 * the received buffer, otherwise just release the buffer.
 		 */
-		if (len >= sizeof(*rp_hdr) &&
-		    rp_hdr->len <= len - sizeof(*rp_hdr)) {
+		if (payload_len <= len - sizeof(*rp_hdr)) {
 			/* Get the channel node from the remote device channels list. */
 			ept = rpmsg_get_ept_from_addr(rdev, rp_hdr->dst);
 			rpmsg_ept_incref(ept);
@@ -655,10 +692,10 @@ static void rpmsg_virtio_rx_callback(struct virtqueue *vq)
 				 * First message received from the remote side,
 				 * update channel destination address
 				 */
-				ept->dest_addr = rp_hdr->src;
+				ept->dest_addr = src;
 			}
 			status = ept->cb(ept, RPMSG_LOCATE_DATA(rp_hdr),
-					 rp_hdr->len, rp_hdr->src, ept->priv);
+					 payload_len, src, ept->priv);
 
 			RPMSG_ASSERT(status >= 0,
 				     "unexpected callback status\r\n");
