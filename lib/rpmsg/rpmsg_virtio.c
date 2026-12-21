@@ -623,6 +623,8 @@ static void rpmsg_virtio_rx_callback(struct virtqueue *vq)
 		 * pointer would be dispatched to and dereferenced again.
 		 */
 		struct rpmsg_endpoint *ept = NULL;
+		uint16_t payload_len;
+		uint32_t src;
 
 		/* Process the received data from remote node */
 		metal_mutex_acquire(&rdev->lock);
@@ -647,11 +649,18 @@ static void rpmsg_virtio_rx_callback(struct virtqueue *vq)
 		rp_hdr->reserved = idx;
 
 		/*
+		 * The header is in shared memory and the peer can rewrite it.
+		 * Read the payload length and source once so the values checked
+		 * here are the values passed to the endpoint.
+		 */
+		payload_len = ((volatile struct rpmsg_hdr *)rp_hdr)->len;
+		src = ((volatile struct rpmsg_hdr *)rp_hdr)->src;
+
+		/*
 		 * Deliver the message only if the announced payload fits in
 		 * the received buffer, otherwise just release the buffer.
 		 */
-		if (len >= sizeof(*rp_hdr) &&
-		    rp_hdr->len <= len - sizeof(*rp_hdr)) {
+		if (payload_len <= len - sizeof(*rp_hdr)) {
 			/* Get the channel node from the remote device channels list. */
 			ept = rpmsg_get_ept_from_addr(rdev, rp_hdr->dst);
 			rpmsg_ept_incref(ept);
@@ -665,10 +674,10 @@ static void rpmsg_virtio_rx_callback(struct virtqueue *vq)
 				 * First message received from the remote side,
 				 * update channel destination address
 				 */
-				ept->dest_addr = rp_hdr->src;
+				ept->dest_addr = src;
 			}
 			status = ept->cb(ept, RPMSG_LOCATE_DATA(rp_hdr),
-					 rp_hdr->len, rp_hdr->src, ept->priv);
+					 payload_len, src, ept->priv);
 
 			RPMSG_ASSERT(status >= 0,
 				     "unexpected callback status\r\n");
