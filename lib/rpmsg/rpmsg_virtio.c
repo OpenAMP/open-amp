@@ -96,6 +96,20 @@ void rpmsg_virtio_init_shm_pool(struct rpmsg_virtio_shm_pool *shpool,
 	shpool->avail = size;
 }
 
+/*
+ * A DEVICE-side RX descriptor address and length are written by the peer.
+ * Accept the span only if it lies in the shared-buffer I/O region.
+ * metal_io_virt_to_offset() rejects addresses outside the region.
+ */
+static bool rpmsg_virtio_rx_span_valid(struct rpmsg_virtio_device *rvdev,
+				       void *buffer, uint32_t len)
+{
+	struct metal_io_region *io = rvdev->shbuf_io;
+	size_t offset = buffer ? metal_io_virt_to_offset(io, buffer) : METAL_BAD_OFFSET;
+
+	return offset != METAL_BAD_OFFSET && len <= metal_io_region_size(io) - offset;
+}
+
 /**
  * @internal
  *
@@ -242,18 +256,13 @@ static void *rpmsg_virtio_get_rx_buffer(struct rpmsg_virtio_device *rvdev,
 	}
 
 	if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev)) {
-		struct metal_io_region *io = rvdev->shbuf_io;
-		size_t offset;
-
 		while (1) {
 			*idx = UINT16_MAX;
 			data = virtqueue_get_first_avail_buffer(rvdev->rvq, idx, len);
 			if (*idx == UINT16_MAX)
 				return NULL;
-			offset = data ? metal_io_virt_to_offset(io, data) : METAL_BAD_OFFSET;
-			if (offset != METAL_BAD_OFFSET &&
-			    *len <= metal_io_region_size(io) - offset &&
-			    *len >= sizeof(struct rpmsg_hdr))
+			if (*len >= sizeof(struct rpmsg_hdr) &&
+			    rpmsg_virtio_rx_span_valid(rvdev, data, *len))
 				break;
 
 			/* Return malformed descriptors without accessing their buffers. */
@@ -367,10 +376,19 @@ static void rpmsg_virtio_release_rx_buffer_nolock(struct rpmsg_virtio_device *rv
 	idx = RPMSG_BUF_INDEX(rp_hdr);
 	/*
 	 * A DRIVER reposts at r2h_buf_size, and its saved idx is a used-ring
-	 * slot that cannot select a descriptor length.
+	 * slot that cannot select a descriptor length. A DEVICE descriptor is
+	 * written by the peer, so check it again before cache maintenance.
 	 */
-	if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev))
+	if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev)) {
+		if (idx >= rvdev->rvq->vq_nentries)
+			return;
 		len = virtqueue_get_buffer_length(rvdev->rvq, idx);
+		if (!rpmsg_virtio_rx_span_valid(rvdev, rp_hdr, len)) {
+			/* Complete it without touching an invalid span. */
+			virtqueue_add_consumed_buffer(rvdev->rvq, idx, 0);
+			return;
+		}
+	}
 	rpmsg_virtio_return_buffer(rvdev, rp_hdr, len, idx);
 }
 
