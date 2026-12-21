@@ -101,9 +101,12 @@ void rpmsg_virtio_init_shm_pool(struct rpmsg_virtio_shm_pool *shpool,
  *
  * @brief Places the used buffer back on the virtqueue.
  *
+ * A DRIVER always reposts an RX buffer at r2h_buf_size, the capacity it
+ * was posted with, so a used length reported by the peer cannot shrink it.
+ *
  * @param rvdev		Pointer to remote core
  * @param buffer	Buffer pointer
- * @param len		Buffer length
+ * @param len		Buffer length (DEVICE role only)
  * @param idx		Buffer index
  */
 static void rpmsg_virtio_return_buffer(struct rpmsg_virtio_device *rvdev,
@@ -111,6 +114,9 @@ static void rpmsg_virtio_return_buffer(struct rpmsg_virtio_device *rvdev,
 				       uint16_t idx)
 {
 	int ret;
+
+	if (VIRTIO_ROLE_IS_DRIVER(rvdev->vdev))
+		len = rvdev->config.r2h_buf_size;
 
 	BUFFER_INVALIDATE(buffer, len);
 
@@ -355,12 +361,16 @@ static void rpmsg_virtio_release_rx_buffer_nolock(struct rpmsg_virtio_device *rv
 						  struct rpmsg_hdr *rp_hdr)
 {
 	uint16_t idx;
-	uint32_t len;
+	uint32_t len = 0;
 
 	/* The reserved field contains buffer index */
 	idx = RPMSG_BUF_INDEX(rp_hdr);
-	/* Return buffer on virtqueue. */
-	len = virtqueue_get_buffer_length(rvdev->rvq, idx);
+	/*
+	 * A DRIVER reposts at r2h_buf_size, and its saved idx is a used-ring
+	 * slot that cannot select a descriptor length.
+	 */
+	if (VIRTIO_ROLE_IS_DEVICE(rvdev->vdev))
+		len = virtqueue_get_buffer_length(rvdev->rvq, idx);
 	rpmsg_virtio_return_buffer(rvdev, rp_hdr, len, idx);
 }
 
