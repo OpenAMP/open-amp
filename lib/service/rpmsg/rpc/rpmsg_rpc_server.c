@@ -33,7 +33,7 @@ int rpmsg_rpc_server_init(struct rpmsg_rpc_svr *rpcs, struct rpmsg_device *rdev,
 }
 
 static const struct rpmsg_rpc_services *find_service(struct rpmsg_rpc_svr *rpcs,
-						     unsigned int id)
+						     uint32_t id)
 {
 	const struct rpmsg_rpc_services *service;
 
@@ -52,7 +52,7 @@ static int rpmsg_endpoint_server_cb(struct rpmsg_endpoint *ept, void *data,
 				    uint32_t src, void *priv)
 {
 	unsigned char buf[MAX_BUF_LEN] = { 0 };
-	unsigned int id;
+	uint32_t id;
 	const struct rpmsg_rpc_services *service;
 	struct rpmsg_rpc_svr *rpcs;
 	(void)priv;
@@ -64,7 +64,7 @@ static int rpmsg_endpoint_server_cb(struct rpmsg_endpoint *ept, void *data,
 	rpcs = metal_container_of(ept, struct rpmsg_rpc_svr, ept);
 
 	memcpy(buf, data, len);
-	id = *buf;
+	memcpy(&id, buf, sizeof(id));
 	service = find_service(rpcs, id);
 
 	if (service) {
@@ -82,17 +82,22 @@ static int rpmsg_endpoint_server_cb(struct rpmsg_endpoint *ept, void *data,
 int rpmsg_rpc_server_send(struct rpmsg_rpc_svr *rpcs, uint32_t rpc_id,
 			  int status, void *request_param, size_t param_size)
 {
-	struct rpmsg_endpoint *ept = &rpcs->ept;
+	struct rpmsg_endpoint *ept;
 	struct rpmsg_rpc_answer msg;
 
-	if (!ept)
+	if (!rpcs)
 		return -EINVAL;
 	if (param_size > (MAX_BUF_LEN - sizeof(msg.status)))
 		return -EINVAL;
+	if (param_size > 0 && !request_param)
+		return -EINVAL;
 
+	ept = &rpcs->ept;
 	msg.id = rpc_id;
 	msg.status = status;
-	memcpy(msg.params, request_param, param_size);
+	if (param_size > 0)
+		memcpy(msg.params, request_param, param_size);
 
-	return rpmsg_send(ept, &msg, MAX_FUNC_ID_LEN + param_size);
+	return rpmsg_send(ept, &msg,
+			  sizeof(msg.id) + sizeof(msg.status) + param_size);
 }
