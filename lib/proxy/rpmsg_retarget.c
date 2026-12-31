@@ -91,7 +91,7 @@ int rpmsg_rpc_init(struct rpmsg_rpc_data *rpc,
 			       ept_name, ept_addr, ept_raddr,
 			       rpmsg_rpc_ept_cb, rpmsg_service_unbind);
 	if (ret != 0) {
-		metal_mutex_release(&rpc->lock);
+		metal_mutex_deinit(&rpc->lock);
 		return -EINVAL;
 	}
 	while (!is_rpmsg_ept_ready(&rpc->ept)) {
