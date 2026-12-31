@@ -552,6 +552,8 @@ int remoteproc_load(struct remoteproc *rproc, const char *path,
 			metal_log(METAL_LOG_ERROR,
 				  "load image data failed 0x%x,%d\r\n",
 				  noffset, nlen);
+			if (ret >= 0)
+				ret = -RPROC_EINVAL;
 			goto error2;
 		}
 		offset = noffset;
@@ -638,6 +640,8 @@ int remoteproc_load(struct remoteproc *rproc, const char *path,
 				metal_log(METAL_LOG_ERROR,
 					  "post-load image data failed 0x%x,%d\r\n",
 					  noffset, nlen);
+				if (ret >= 0)
+					ret = -RPROC_EINVAL;
 				goto error3;
 			}
 			offset = noffset;
@@ -853,10 +857,11 @@ int remoteproc_load_noblock(struct remoteproc *rproc,
 			}
 			rsc_table = remoteproc_mmap(rproc, NULL, &rsc_da,
 						    rsc_size, 0, io);
-			if (!*io) {
+			if (!rsc_table || !*io) {
 				metal_log(METAL_LOG_ERROR,
 					  "load failed: failed to mmap rsc\r\n");
 				metal_free_memory(lrsc_table);
+				ret = -RPROC_EINVAL;
 				goto error1;
 			}
 			rsc_io_offset = metal_io_virt_to_offset(*io, rsc_table);
@@ -866,6 +871,8 @@ int remoteproc_load_noblock(struct remoteproc *rproc,
 				metal_log(METAL_LOG_ERROR,
 					  "load failed: failed to get rsc\r\n");
 				metal_free_memory(lrsc_table);
+				if (ret >= 0)
+					ret = -RPROC_EINVAL;
 				goto error1;
 			}
 			/* parse resource table */
@@ -903,6 +910,8 @@ out:
 
 error1:
 	loader->release(limg_info);
+	if (img_info)
+		*img_info = NULL;
 	metal_mutex_release(&rproc->lock);
 	return ret;
 }
